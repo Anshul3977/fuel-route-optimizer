@@ -1,0 +1,9 @@
+django>=4.2,<5.0
+djangorestframework
+pandas
+numpy
+scipy
+requests
+python-dotenv
+geopy
+django-cors-headers

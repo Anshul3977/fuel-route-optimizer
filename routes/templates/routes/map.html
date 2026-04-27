@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Route Map: {{ start_location }} to {{ end_location }}</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+        #map {
+            width: 100vw;
+            height: 100vh;
+        }
+        .summary-panel {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            z-index: 1000;
+            min-width: 250px;
+        }
+        .summary-panel h2 {
+            margin-top: 0;
+            font-size: 1.2rem;
+            margin-bottom: 15px;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 10px;
+        }
+        .summary-stat {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+            font-size: 0.95rem;
+        }
+        .summary-stat strong {
+            color: #333;
+        }
+        .summary-stat span {
+            color: #666;
+        }
+        .marker-icon {
+            text-align: center;
+            font-size: 24px;
+            line-height: 24px;
+        }
+        .popup-content h3 {
+            margin: 0 0 5px 0;
+            font-size: 1.1rem;
+        }
+        .popup-content p {
+            margin: 3px 0;
+            color: #555;
+        }
+        .popup-price {
+            font-weight: bold;
+            color: #2e7d32;
+            font-size: 1.1rem;
+            margin-top: 8px !important;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <div class="summary-panel">
+        <h2>Route Summary</h2>
+        <div class="summary-stat">
+            <span>Route:</span>
+            <strong>{{ start_location }} → {{ end_location }}</strong>
+        </div>
+        <div class="summary-stat">
+            <span>Total Distance:</span>
+            <strong>{{ plan.total_distance_miles }} miles</strong>
+        </div>
+        <div class="summary-stat">
+            <span>Est. Drive Time:</span>
+            <strong>{{ plan.estimated_drive_time_hours }} hours</strong>
+        </div>
+        <div class="summary-stat">
+            <span>Fuel Stops:</span>
+            <strong>{{ plan.number_of_stops }}</strong>
+        </div>
+        <div class="summary-stat">
+            <span>Total Fuel Cost:</span>
+            <strong>${{ plan.total_fuel_cost_usd }}</strong>
+        </div>
+        <div class="summary-stat">
+            <span>Avg Price/Gal:</span>
+            <strong>${{ plan.average_price_per_gallon }}</strong>
+        </div>
+        <div class="summary-stat">
+            <span>Total Gallons:</span>
+            <strong>{{ plan.total_gallons_purchased }}</strong>
+        </div>
+        {% if was_cached %}
+        <div class="summary-stat" style="margin-top: 10px; font-size: 0.8rem; color: #888;">
+            <span>* Served from cache</span>
+        </div>
+        {% endif %}
+    </div>
+
+    <script>
+        // Initialize map centered on USA
+        var map = L.map('map').setView([39.8283, -98.5795], 4);
+
+        // Add OpenStreetMap tiles
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        }).addTo(map);
+
+        // Parse coordinates from Django context
+        var routeCoords = {{ leaflet_coords|safe }};
+        var fuelStops = {{ stops_for_map|safe }};
+
+        if (routeCoords && routeCoords.length > 0) {
+            // Draw the route line
+            var polyline = L.polyline(routeCoords, {
+                color: '#2196F3',
+                weight: 5,
+                opacity: 0.7
+            }).addTo(map);
+
+            // Fit map bounds to the route
+            map.fitBounds(polyline.getBounds(), { padding: [50, 50] });
+
+            // Start marker (Green)
+            var startPt = routeCoords[0];
+            L.marker(startPt, {
+                icon: L.divIcon({
+                    html: '🟢',
+                    className: 'marker-icon',
+                    iconSize: [24, 24],
+                    iconAnchor: [12, 12]
+                })
+            }).bindPopup("<b>Start</b><br>{{ start_location }}").addTo(map);
+
+            // End marker (Red)
+            var endPt = routeCoords[routeCoords.length - 1];
+            L.marker(endPt, {
+                icon: L.divIcon({
+                    html: '🔴',
+                    className: 'marker-icon',
+                    iconSize: [24, 24],
+                    iconAnchor: [12, 12]
+                })
+            }).bindPopup("<b>End</b><br>{{ end_location }}").addTo(map);
+        }
+
+        // Add fuel stop markers
+        fuelStops.forEach(function(stop) {
+            var popupHtml = `
+                <div class="popup-content">
+                    <h3>⛽ Stop ${stop.stop_number}: ${stop.station_name}</h3>
+                    <p>${stop.city}, ${stop.state}</p>
+                    <p class="popup-price">$${stop.price_per_gallon.toFixed(2)} / gallon</p>
+                    <p>Fill: ${stop.gallons_purchased.toFixed(2)} gal | $${stop.stop_cost_usd.toFixed(2)}</p>
+                    <hr style="margin: 5px 0; border: 0; border-top: 1px solid #eee;">
+                    <p>Mile marker: ${stop.mile_marker.toFixed(1)}</p>
+                    <p>Arrive with: ${stop.fuel_level_on_arrival_gallons.toFixed(1)} gal</p>
+                    <p>Next stop in: ${stop.miles_until_next_stop.toFixed(1)} mi</p>
+                </div>
+            `;
+
+            L.marker([stop.lat, stop.lon], {
+                icon: L.divIcon({
+                    html: '⛽' + stop.stop_number,
+                    className: 'marker-icon',
+                    iconSize: [30, 30],
+                    iconAnchor: [15, 15]
+                })
+            }).bindPopup(popupHtml).addTo(map);
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+{
+  "info": {
+    "_postman_id": "fuel-optimizer-collection-v1",
+    "name": "Fuel Optimizer API",
+    "description": "API that accepts a start and end location within the USA and returns:\n- An optimal set of fuel stops along the driving route (cost-effective based on real fuel price data)\n- The total money spent on fuel (vehicle: 10 MPG, 50-gallon tank, max range 500 miles)\n- The full GeoJSON route geometry for map rendering\n\nAll results are cached for 15 minutes — identical requests return instantly on the second call.\nExternal API calls: at most 2 geocoding GETs + 1 routing POST per unique route.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:8000/api/route/health/",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "8000",
+          "path": ["api", "route", "health", ""]
+        },
+        "description": "Returns the service status and the number of fuel stations loaded from the CSV.\n\nExpected response:\n{\n  \"status\": \"ok\",\n  \"stations_loaded\": 6738\n}"
+      },
+      "response": []
+    },
+    {
+      "name": "Short Route - Chicago to Dallas",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start_location\": \"Chicago, IL\",\n  \"end_location\": \"Dallas, TX\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:8000/api/route/",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "8000",
+          "path": ["api", "route", ""]
+        },
+        "description": "~971 mile route. Expect ~2 fuel stops.\n\nReturns:\n- total_distance_miles\n- total_fuel_cost_usd\n- fuel_stops[] with stop_number, station_name, city, state, price_per_gallon, gallons_purchased, stop_cost_usd, mile_marker\n- route_geometry (GeoJSON LineString)"
+      },
+      "response": []
+    },
+    {
+      "name": "Long Route - NYC to LA (needs multiple stops)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start_location\": \"New York, NY\",\n  \"end_location\": \"Los Angeles, CA\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:8000/api/route/",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "8000",
+          "path": ["api", "route", ""]
+        },
+        "description": "~2797 mile transcontinental route. Expect multiple fuel stops.\n\nNote: First call will take ~5-10s (ORS API). Second call returns in <100ms from cache."
+      },
+      "response": []
+    },
+    {
+      "name": "Error Case - Same Location",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start_location\": \"Miami, FL\",\n  \"end_location\": \"Miami, FL\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:8000/api/route/",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "8000",
+          "path": ["api", "route", ""]
+        },
+        "description": "Input validation: start and end cannot be the same location.\n\nExpected: HTTP 400\n{\n  \"non_field_errors\": [\"start_location and end_location cannot be the same.\"]\n}"
+      },
+      "response": []
+    },
+    {
+      "name": "Error Case - Outside USA",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start_location\": \"London, UK\",\n  \"end_location\": \"Paris, France\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:8000/api/route/",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "8000",
+          "path": ["api", "route", ""]
+        },
+        "description": "Geocoded coordinates fall outside the USA bounding box (lat 24-49, lon -125 to -66).\n\nExpected: HTTP 422\n{\n  \"error\": \"outside_usa\",\n  \"detail\": \"Only USA routes are supported.\"\n}"
+      },
+      "response": []
+    }
+  ]
+}

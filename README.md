@@ -1,4 +1,4 @@
-# Fuel Optimizer API
+# fuel-route-optimizer
 
 A stateless Django REST Framework API for optimizing fuel stops along driving routes across the US.
 

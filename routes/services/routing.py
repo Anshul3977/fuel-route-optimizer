@@ -23,8 +23,13 @@ _ORS_DIRECTIONS_URL = (
 )
 _ORS_GEOCODE_URL = "https://api.openrouteservice.org/geocode/search"
 
-_MAX_RETRIES = 3
-_RETRY_BACKOFF_SECONDS = 1.0
+# Two attempts. Each attempt waits up to 5s to connect and 15s to read.
+# Only timeouts and transient 429/5xx responses are retried, so a bad key
+# fails quickly and a single user request stays well under a minute.
+_MAX_ATTEMPTS = 2
+_RETRY_BACKOFF_SECONDS = 0.5
+_REQUEST_TIMEOUT = (5, 15)
+_RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 # Conversion factor: metres → miles
 _METERS_TO_MILES = 0.000621371
@@ -45,6 +50,11 @@ class OutsideUSAError(ValueError):
     pass
 
 
+class RoutingUnavailableError(RuntimeError):
+    """Raised when routing is not configured or the provider rejects the call."""
+    pass
+
+
 class RoutingService:
     """
     Provides route calculation and geocoding via the free-tier
@@ -57,13 +67,22 @@ class RoutingService:
     """
 
     def __init__(self, api_key: Optional[str] = None) -> None:
-        self.api_key: str = api_key or os.getenv("ORS_API_KEY", "")
+        if api_key is None:
+            api_key = os.getenv("ORS_API_KEY", "")
+        self.api_key = (api_key or "").strip()
         if not self.api_key:
             logger.warning(
                 "ORS_API_KEY is not set. Routing and geocoding calls will fail."
             )
         # Simple in-memory cache: address → (lat, lon)
         self._geocode_cache: Dict[str, Tuple[float, float]] = {}
+
+    def _require_api_key(self) -> None:
+        if not self.api_key:
+            raise RoutingUnavailableError(
+                "ORS_API_KEY is not set. Create a free key at "
+                "https://openrouteservice.org/dev/#/signup and set ORS_API_KEY."
+            )
 
     # ── helpers ──────────────────────────────────────────────────────
 
@@ -77,11 +96,10 @@ class RoutingService:
         json_body: Optional[Dict[str, Any]] = None,
     ) -> requests.Response:
         """
-        Execute an HTTP request with up to *_MAX_RETRIES* retries
-        and exponential-ish backoff.
+        Execute an HTTP request with a short timeout and one retry for
+        timeouts and transient provider errors.
         """
-        last_exc: Optional[Exception] = None
-        for attempt in range(1, _MAX_RETRIES + 1):
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
                 resp = requests.request(
                     method,
@@ -89,24 +107,47 @@ class RoutingService:
                     headers=headers,
                     params=params,
                     json=json_body,
-                    timeout=30,
+                    timeout=_REQUEST_TIMEOUT,
                 )
-                resp.raise_for_status()
-                return resp
-            except requests.RequestException as exc:
-                last_exc = exc
+            except requests.Timeout:
                 logger.warning(
-                    "ORS request failed (attempt %d/%d): %s",
+                    "ORS request timed out (attempt %d/%d): %s",
                     attempt,
-                    _MAX_RETRIES,
-                    exc,
+                    _MAX_ATTEMPTS,
+                    url,
                 )
-                if attempt < _MAX_RETRIES:
+                if attempt < _MAX_ATTEMPTS:
                     time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+                    continue
+                raise
+            except requests.RequestException as exc:
+                logger.warning("ORS request failed for %s: %s", url, type(exc).__name__)
+                raise ConnectionError(
+                    f"ORS request to {url} failed: network error."
+                ) from exc
 
-        raise ConnectionError(
-            f"ORS request to {url} failed after {_MAX_RETRIES} retries: {last_exc}"
-        )
+            status_code = resp.status_code if isinstance(resp.status_code, int) else None
+            if status_code in _RETRY_STATUS_CODES and attempt < _MAX_ATTEMPTS:
+                logger.warning(
+                    "ORS request returned HTTP %s (attempt %d/%d)",
+                    status_code,
+                    attempt,
+                    _MAX_ATTEMPTS,
+                )
+                time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+
+            try:
+                resp.raise_for_status()
+            except requests.HTTPError as exc:
+                # Do not include the request URL query string: geocoding puts
+                # the API key there, and exception text can surface to clients.
+                raise ConnectionError(
+                    f"ORS request to {url} failed with HTTP {status_code}."
+                ) from exc
+            return resp
+
+        raise ConnectionError(f"ORS request to {url} failed.")
 
     # ── public API ───────────────────────────────────────────────────
 
@@ -127,6 +168,7 @@ class RoutingService:
         -------
         dict  {"distance_miles", "duration_seconds", "geometry", "bbox"}
         """
+        self._require_api_key()
         # ORS expects [lon, lat] ordering
         coordinates = [
             [start_coords[1], start_coords[0]],
@@ -178,6 +220,7 @@ class RoutingService:
         LocationNotFoundError  – address returned no ORS results.
         OutsideUSAError        – result coordinates fall outside the US bounding box.
         """
+        self._require_api_key()
         # Check cache first
         cache_key = address.strip().lower()
         if cache_key in self._geocode_cache:

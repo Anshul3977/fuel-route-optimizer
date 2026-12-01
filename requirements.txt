@@ -7,3 +7,5 @@ requests
 python-dotenv
 geopy
 django-cors-headers
+gunicorn
+whitenoise

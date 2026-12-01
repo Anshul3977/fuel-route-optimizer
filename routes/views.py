@@ -19,6 +19,7 @@ from .services.routing import (
     LocationNotFoundError,
     OutsideUSAError,
     RouteNotFoundError,
+    RoutingUnavailableError,
     routing_service,
 )
 
@@ -99,9 +100,17 @@ class FuelRouteView(APIView):
                 {"error": "outside_usa", "detail": "Only USA routes are supported."},
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY,
             )
-        except requests.Timeout:
+        except RoutingUnavailableError as exc:
             return Response(
-                {"error": "routing_api_timeout"},
+                {"error": "routing_not_configured", "detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except (requests.Timeout, ConnectionError):
+            return Response(
+                {
+                    "error": "routing_api_timeout",
+                    "detail": "The routing provider timed out or could not be reached.",
+                },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         except Exception as exc:
@@ -152,7 +161,9 @@ class RouteMapView(APIView):
             return HttpResponse("<h2>Location error: {}</h2>".format(exc), status=422)
         except RouteNotFoundError as exc:
             return HttpResponse("<h2>Route error: {}</h2>".format(exc), status=422)
-        except requests.Timeout:
+        except RoutingUnavailableError as exc:
+            return HttpResponse("<h2>{}</h2>".format(exc), status=503)
+        except (requests.Timeout, ConnectionError):
             return HttpResponse("<h2>Routing API timed out. Try again.</h2>", status=503)
         except Exception as exc:
             logger.exception("Internal error in RouteMapView")

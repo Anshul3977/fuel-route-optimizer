@@ -1,0 +1,15 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.sqlite3
+staticfiles/
+.DS_Store
+*.md
+postman_collection.json

@@ -3,15 +3,20 @@ Unit tests for the routes app.
 """
 
 import pandas as pd
+import requests
 from unittest.mock import patch, MagicMock
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from routes.services.fuel_optimizer import FuelDataStore
 from routes.serializers import RouteRequestSerializer
-from routes.services.routing import RoutingService, OutsideUSAError
+from routes.services.routing import (
+    OutsideUSAError,
+    RoutingService,
+    RoutingUnavailableError,
+)
 
 
 class FuelStoreTests(TestCase):
@@ -117,6 +122,40 @@ class RoutingTests(TestCase):
         with self.assertRaises(OutsideUSAError):
             routing.geocode_address("London, UK")
 
+    @patch("routes.services.routing.requests.request")
+    def test_missing_api_key_does_not_call_provider(self, mock_request):
+        routing = RoutingService(api_key="")
+        with self.assertRaises(RoutingUnavailableError):
+            routing.get_route((30.27, -97.74), (32.78, -96.80))
+        mock_request.assert_not_called()
+
+    @patch("routes.services.routing.time.sleep")
+    @patch("routes.services.routing.requests.request")
+    def test_timeout_is_retried_then_raised(self, mock_request, _mock_sleep):
+        mock_request.side_effect = requests.Timeout("timed out")
+        routing = RoutingService(api_key="test")
+
+        with self.assertRaises(requests.Timeout):
+            routing.geocode_address("Austin, TX")
+
+        self.assertEqual(mock_request.call_count, 2)
+        self.assertEqual(mock_request.call_args.kwargs["timeout"], (5, 15))
+
+    @patch("routes.services.routing.time.sleep")
+    @patch("routes.services.routing.requests.request")
+    def test_client_error_is_not_retried(self, mock_request, mock_sleep):
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.raise_for_status.side_effect = requests.HTTPError("401")
+        mock_request.return_value = mock_response
+        routing = RoutingService(api_key="bad")
+
+        with self.assertRaises(ConnectionError):
+            routing.geocode_address("Austin, TX")
+
+        self.assertEqual(mock_request.call_count, 1)
+        mock_sleep.assert_not_called()
+
 
 class APIViewTests(TestCase):
     def setUp(self):
@@ -134,3 +173,57 @@ class APIViewTests(TestCase):
         self.assertEqual(response.data["status"], "ok")
         self.assertEqual(response.data["stations_loaded"], 5)
         self.assertGreater(response.data["stations_loaded"], 0)
+
+    def test_render_health_endpoint(self):
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_render_health_endpoint_with_slash(self):
+        response = self.client.get("/health/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    @override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"])
+    def test_root_and_health_when_debug_false(self):
+        root = self.client.get("/")
+        health = self.client.get("/health")
+
+        self.assertEqual(root.status_code, status.HTTP_200_OK)
+        self.assertEqual(root.json()["status"], "ok")
+        self.assertIn("optimize", root.json()["endpoints"])
+        self.assertEqual(health.status_code, status.HTTP_200_OK)
+        self.assertEqual(health.json(), {"status": "ok"})
+
+    def test_route_without_ors_key_returns_503(self):
+        with patch("routes.views.routing_service.api_key", ""):
+            response = self.client.post(
+                "/api/route/",
+                {"start_location": "Austin, TX", "end_location": "Dallas, TX"},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.data["error"], "routing_not_configured")
+
+    @patch("routes.views.routing_service.geocode_address", side_effect=requests.Timeout("slow"))
+    def test_route_timeout_returns_503(self, _mock_geocode):
+        response = self.client.post(
+            "/api/route/",
+            {"start_location": "Austin, TX", "end_location": "Dallas, TX"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.data["error"], "routing_api_timeout")
+        self.assertNotIn("ORS_API_KEY", response.content.decode())
+
+    def test_map_without_params_is_not_500(self):
+        response = self.client.get("/api/route/map/")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_map_without_ors_key_returns_503(self):
+        with patch("routes.views.routing_service.api_key", ""):
+            response = self.client.get(
+                "/api/route/map/",
+                {"start": "Austin, TX", "end": "Dallas, TX"},
+            )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
